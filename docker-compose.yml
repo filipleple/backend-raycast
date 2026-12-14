@@ -1,3 +1,6 @@
+# The game behind its own Caddy (TLS for SITE_ADDRESS), with accounts from
+# 629fm: the backend reaches 629fm's public account RPC (ACCOUNTS_RPC_URL)
+# over the internet, so it needs no network shared with the 629fm stack.
 services:
   db:
     image: postgres:16-alpine
@@ -9,7 +12,7 @@ services:
       - db-data:/var/lib/postgresql/data
       - ./db/schema.sql:/docker-entrypoint-initdb.d/schema.sql
     healthcheck:
-      test: ["CMD-SHELL", "pg_isready -U myuser -d myapp"]
+      test: ["CMD-SHELL", "pg_isready -U $${POSTGRES_USER} -d $${POSTGRES_DB}"]
       interval: 5s
       retries: 5
 
@@ -18,12 +21,13 @@ services:
       context: .
       dockerfile: Dockerfile.backend
     ports:
-      - "8080:8080"
+      # loopback only: the public entry point is Caddy
+      - "127.0.0.1:${BACKEND_PORT:-8080}:8080"
     environment:
       DATABASE_URL: "user=${POSTGRES_USER} dbname=${POSTGRES_DB} password=${POSTGRES_PASSWORD} host=db port=5432 sslmode=disable"
       CONTENT_DIR: /app/content
-      # Optional: promote this user to admin on boot (idempotent).
-      ADMIN_USERNAME: ${ADMIN_USERNAME:-}
+      # 629fm accounts: its public Centrifugo endpoint (account:* RPC)
+      ACCOUNTS_RPC_URL: ${ACCOUNTS_RPC_URL:-wss://629fm.com/connection/websocket}
       # Department of Vision gallery level (empty DOV_API_URL turns it off)
       DOV_API_URL: ${DOV_API_URL-https://629fm.com}
       DOV_WEB_URL: ${DOV_WEB_URL:-}
@@ -36,11 +40,14 @@ services:
     depends_on:
       db:
         condition: service_healthy
+
   caddy:
     image: caddy:latest
     ports:
       - "80:80"
       - "443:443"
+    environment:
+      SITE_ADDRESS: ${SITE_ADDRESS:-localhost}
     volumes:
       - ./Caddyfile:/etc/caddy/Caddyfile
       - caddy_data:/data

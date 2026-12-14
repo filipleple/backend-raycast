@@ -17,7 +17,7 @@ func seedContentRepo(t *testing.T) *adminServer {
 	t.Helper()
 	dst := t.TempDir()
 	for _, name := range []string{
-		"definitions.csv", "MUSIC_DEFS.csv", "TILES.csv", "MUSIC.csv", "hatman.gif",
+		"definitions.csv", "MUSIC_DEFS.csv", "TILES.csv", "DOV_TILES.csv", "MUSIC.csv", "hatman.gif",
 		"textures", "scripts",
 	} {
 		if err := copyTree(filepath.Join("content", name), filepath.Join(dst, name)); err != nil {

@@ -3,10 +3,8 @@ services:
     restart: unless-stopped
 
   go-backend:
-    image: ghcr.io/${GHCR_USER}/raycast-go-backend:latest
+    image: ghcr.io/${GHCR_USER}/raycast-go-backend:${RAYCAST_TAG:-latest}
     restart: unless-stopped
-    ports:
-      - "127.0.0.1:18080:8080"
     volumes:
       # A dedicated content git checkout on the host (seed once:
       #   git clone <content-repo> /srv/raycast-content

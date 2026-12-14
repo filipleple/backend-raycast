@@ -59,36 +59,19 @@ func main() {
 		log.Print("dov: DOV_API_URL not set, gallery walls stay empty")
 	}
 
-	// Optionally promote a bootstrap admin on startup (idempotent).
-	if u := os.Getenv("ADMIN_USERNAME"); u != "" {
-		if _, err := db.Exec("UPDATE users SET is_admin = true WHERE username = $1", u); err != nil {
-			log.Printf("admin bootstrap for %q failed: %v", u, err)
-		} else {
-			log.Printf("ensured %q is admin", u)
-		}
-	}
-
-	// auth routes
+	// auth routes: accounts are 629fm's, see auth.go
+	http.HandleFunc("/session", func(w http.ResponseWriter, r *http.Request) {
+		sessionHandle(w, r, db)
+	})
 	http.HandleFunc("/login", func(w http.ResponseWriter, r *http.Request) {
 		loginHandle(w, r, db)
 	})
-	http.HandleFunc("/logout", func(w http.ResponseWriter, r *http.Request) {
-		logoutHandle(w, r, db)
-	})
-	http.HandleFunc("/register", func(w http.ResponseWriter, r *http.Request) {
-		registerHandle(w, r, db)
-	})
-	http.HandleFunc("/unregister", func(w http.ResponseWriter, r *http.Request) {
-		unregisterHandle(w, r, db)
-	})
+	http.HandleFunc("/logout", logoutHandle)
 	http.HandleFunc("/avatar/upload", func(w http.ResponseWriter, r *http.Request) {
 		uploadAvatarHandle(w, r, db)
 	})
 	http.HandleFunc("/avatar", func(w http.ResponseWriter, r *http.Request) {
 		avatarHandle(w, r, db)
-	})
-	http.HandleFunc("/me", func(w http.ResponseWriter, r *http.Request) {
-		meHandle(w, r, db)
 	})
 
 	// admin panel (content sync + live reload); gated to admin users inside
@@ -148,9 +131,13 @@ func envSeconds(name string, def int) time.Duration {
 }
 
 func handleWS(w http.ResponseWriter, r *http.Request, db *sql.DB, engine *game.Engine) {
+	if !sameOrigin(r) { // the cookie alone must not let another site open a session
+		writeJSON(w, http.StatusForbidden, ErrorResponse{Error: "cross-origin request refused"})
+		return
+	}
 	user, err := getUserBySessionCookie(db, r)
 	if err != nil {
-		writeJSON(w, http.StatusUnauthorized, ErrorResponse{Error: "not logged in"})
+		writeAuthError(w, err)
 		return
 	}
 
@@ -175,7 +162,7 @@ func handleWS(w http.ResponseWriter, r *http.Request, db *sql.DB, engine *game.E
 		return
 	}
 
-	avatarBytes, _, _, err := getAvatar(db, user.Username)
+	avatarBytes, _, _, err := getAvatar(db, user.ID)
 	if err != nil {
 		avatarBytes = nil
 	}
