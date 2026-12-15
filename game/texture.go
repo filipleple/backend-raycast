@@ -56,30 +56,56 @@ func loadTextureFile(fsys fs.FS, name, preferred string, keepAlpha bool) *Textur
 // loadTexture is loadTextureFile reporting errPending, for callers that must
 // not cache a partial result.
 func loadTexture(fsys fs.FS, name, preferred string, keepAlpha bool) (*Texture, error) {
+	for _, p := range textureCandidates(name, preferred) {
+		f, err := fsys.Open(p)
+		if errors.Is(err, errPending) {
+			return nil, err
+		}
+		if err != nil {
+			continue
+		}
+		img, _, err := image.Decode(f)
+		f.Close()
+		if err != nil {
+			continue
+		}
+		return textureFromImage(img, keepAlpha), nil
+	}
+	return nil, nil
+}
+
+// textureCandidates lists the content paths a texture name may live at, in
+// lookup order: the preferred subdir first, then textureSubdirs, .png before
+// .gif.
+func textureCandidates(name, preferred string) []string {
 	subdirs := []string{preferred}
 	for _, d := range textureSubdirs {
 		if d != preferred {
 			subdirs = append(subdirs, d)
 		}
 	}
+	var out []string
 	for _, subdir := range subdirs {
 		for _, ext := range []string{".png", ".gif"} {
-			f, err := fsys.Open(path.Join("textures", subdir, name+ext))
-			if errors.Is(err, errPending) {
-				return nil, err
-			}
-			if err != nil {
-				continue
-			}
-			img, _, err := image.Decode(f)
-			f.Close()
-			if err != nil {
-				continue
-			}
-			return textureFromImage(img, keepAlpha), nil
+			out = append(out, path.Join("textures", subdir, name+ext))
 		}
 	}
-	return nil, nil
+	return out
+}
+
+// TexturePath returns the content path the engine would load texture name
+// from (see loadTexture), or "" if no candidate file exists. It checks only
+// existence, not that the image decodes.
+func TexturePath(fsys fs.FS, name, preferred string) string {
+	if name == "" {
+		return ""
+	}
+	for _, p := range textureCandidates(name, preferred) {
+		if _, err := fs.Stat(fsys, p); err == nil {
+			return p
+		}
+	}
+	return ""
 }
 
 func loadImageFile(fsys fs.FS, name string) (image.Image, error) {

@@ -13,6 +13,7 @@ import (
 	"path/filepath"
 	"strconv"
 	"strings"
+	"sync"
 	"time"
 
 	"raycast/game"
@@ -53,6 +54,10 @@ type adminServer struct {
 	db         *sql.DB
 	engine     *game.Engine
 	contentAbs string
+
+	// mu serialises every handler that writes content, so a save's
+	// check-validate-write-commit sequence never interleaves with another.
+	mu sync.Mutex
 }
 
 func newAdminServer(db *sql.DB, engine *game.Engine, contentDir string) *adminServer {
@@ -71,6 +76,9 @@ func (a *adminServer) routes() {
 	http.HandleFunc("/admin/assets/upload", a.uploadAsset)
 	http.HandleFunc("/admin/revisions", a.revisions)
 	http.HandleFunc("/admin/rollback", a.rollback)
+	http.HandleFunc("/admin/editor", a.editorPage)
+	http.HandleFunc("/admin/editor/data", a.editorDataHandler)
+	http.HandleFunc("/admin/editor/save", a.editorSave)
 }
 
 // ---- guards --------------------------------------------------------------
@@ -208,6 +216,9 @@ func (a *adminServer) syncSheets(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
+	a.mu.Lock()
+	defer a.mu.Unlock()
+
 	srcs, err := a.getSources()
 	if err != nil {
 		writeJSON(w, http.StatusInternalServerError, ErrorResponse{Error: err.Error()})
@@ -313,6 +324,9 @@ func (a *adminServer) uploadAsset(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
+	a.mu.Lock()
+	defer a.mu.Unlock()
+
 	dir := filepath.Join(a.contentAbs, filepath.FromSlash(spec.subdir))
 	if err := os.MkdirAll(dir, 0o755); err != nil {
 		writeJSON(w, http.StatusInternalServerError, ErrorResponse{Error: err.Error()})
@@ -361,6 +375,8 @@ func (a *adminServer) rollback(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, http.StatusBadRequest, ErrorResponse{Error: "sha required"})
 		return
 	}
+	a.mu.Lock()
+	defer a.mu.Unlock()
 	if err := a.gitRollback(user, strings.TrimSpace(body.SHA)); err != nil {
 		writeJSON(w, http.StatusUnprocessableEntity, ErrorResponse{Error: err.Error()})
 		return

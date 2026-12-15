@@ -1,0 +1,676 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>raycast level editor</title>
+<style>
+    :root { color-scheme: dark; }
+    * { box-sizing: border-box; }
+    html, body { height: 100%; margin: 0; }
+    body { background: #0b0d12; color: #d7dae0; display: grid;
+           grid-template-columns: 300px 1fr; grid-template-rows: auto 1fr;
+           font: 13px/1.45 ui-monospace, SFMono-Regular, Menlo, monospace; }
+    header { grid-column: 1 / 3; display: flex; gap: 10px; align-items: center;
+             padding: 8px 12px; border-bottom: 1px solid #222634; background: #12151d; flex-wrap: wrap; }
+    header h1 { font-size: 15px; color: #ffe9a0; margin: 0 8px 0 0; }
+    aside { overflow-y: auto; border-right: 1px solid #222634; background: #10131a; padding: 10px; }
+    #stage { overflow: auto; position: relative; background: #07080b; }
+    canvas { display: block; image-rendering: pixelated; cursor: crosshair; }
+    h2 { font-size: 11px; text-transform: uppercase; letter-spacing: .08em; color: #8b93a7;
+         margin: 14px 0 6px; }
+    h2:first-child { margin-top: 0; }
+    button, select, input { background: #1a1e29; color: #d7dae0; border: 1px solid #2a2f3d;
+                            border-radius: 5px; padding: 5px 9px; font: inherit; }
+    button { cursor: pointer; }
+    button.on { background: #d4af37; color: #14161c; border-color: #d4af37; font-weight: 700; }
+    button.primary { background: #d4af37; color: #14161c; border-color: #d4af37; font-weight: 700; }
+    button:disabled { opacity: .45; cursor: default; }
+    .seg { display: flex; flex-wrap: wrap; gap: 4px; }
+    .muted { color: #6b7386; }
+    .warn { background: #3a2a10; border: 1px solid #7d5f2f; color: #f0d9b7;
+            padding: 6px 10px; border-radius: 5px; }
+    #warnings:empty { display: none; }
+    #search { width: 100%; margin-bottom: 6px; }
+    #palette { display: flex; flex-direction: column; gap: 2px; }
+    .pal { display: flex; gap: 8px; align-items: center; padding: 3px 5px; border-radius: 4px;
+           cursor: pointer; border: 1px solid transparent; }
+    .pal:hover { background: #1a1e29; }
+    .pal.sel { border-color: #d4af37; background: #221f14; }
+    .pal .sw { width: 28px; height: 28px; flex: none; border-radius: 3px; background-size: cover;
+               image-rendering: pixelated; display: grid; place-items: center; font-size: 10px; color: #000a; }
+    .pal .meta { overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
+    .pal .flags { color: #6b7386; font-size: 11px; }
+    .cat { color: #8b93a7; font-size: 11px; margin: 6px 0 2px; }
+    #info { white-space: pre; font-size: 12px; min-height: 7.5em; }
+    #toast { position: fixed; left: 50%; bottom: 22px; transform: translateX(-50%); max-width: 90%;
+             padding: 10px 18px; border-radius: 6px; display: none; white-space: pre-wrap;
+             box-shadow: 0 6px 24px rgba(0,0,0,.5); z-index: 10; }
+    #toast.ok { background: #17361f; border: 1px solid #2f7d43; color: #b7f0c4; }
+    #toast.err { background: #3a1717; border: 1px solid #7d2f2f; color: #f0b7b7; }
+    .spacer { flex: 1; }
+    a { color: #8ab4ff; }
+    label.chk { display: flex; gap: 6px; align-items: center; color: #8b93a7; }
+    kbd { background: #1a1e29; border: 1px solid #2a2f3d; border-radius: 3px; padding: 0 4px; font-size: 11px; }
+</style>
+</head>
+<body>
+<header>
+    <h1>level editor</h1>
+    <select id="level"></select>
+    <span class="muted" id="dims"></span>
+    <button id="zoomOut" title="zoom out (-)">−</button>
+    <button id="zoomIn" title="zoom in (+)">+</button>
+    <button id="undo" title="undo (Ctrl+Z)">undo</button>
+    <button id="redo" title="redo (Ctrl+Shift+Z)">redo</button>
+    <div id="warnings"></div>
+    <span class="spacer"></span>
+    <span class="muted" id="dirty"></span>
+    <button id="save" class="primary" title="validate, commit and hot-reload (Ctrl+S)" disabled>Save &amp; reload</button>
+    <a href="../admin">admin</a>
+</header>
+<aside>
+    <h2>Layer</h2>
+    <div class="seg" id="layers"></div>
+    <h2>Tool</h2>
+    <div class="seg" id="tools"></div>
+    <div class="muted" style="margin-top:6px">right-click or <kbd>Alt</kbd>-click picks from the map</div>
+    <h2>View</h2>
+    <label class="chk"><input type="checkbox" id="showBlocked"> shade non-walkable cells</label>
+    <label class="chk"><input type="checkbox" id="showGrid" checked> grid lines</label>
+    <h2>Cell</h2>
+    <div id="info" class="muted">hover the map</div>
+    <h2>Palette <span class="muted" id="selected"></span></h2>
+    <input id="search" placeholder="filter by id or name">
+    <div id="palette"></div>
+</aside>
+<div id="stage"><canvas id="map"></canvas></div>
+<div id="toast"></div>
+
+<script>
+"use strict";
+// Endpoints are relative to this page (/admin/editor), so the editor also
+// works when the game sits under a path prefix.
+const API = location.pathname.replace(/\/$/, "");
+const CONTENT = API.replace(/admin\/editor$/, "content/");
+
+const LAYERS = ["ceiling", "wall", "floor", "music"];
+const TOOLS = [["brush", "B"], ["rect", "R"], ["fill", "F"], ["pick", "I"]];
+const UNKNOWN_DEF = { name: "?", transparency: true, walk_through: true, wall: false, floor: false, unknown: true };
+
+const state = {
+    data: null,
+    defs: new Map(),      // id -> def
+    zones: new Map(),     // id -> zone
+    levels: [],           // parsed levels
+    cur: null,            // current level
+    layer: 1,
+    tool: "brush",
+    sel: ["0209", "0100", "0211", "M0001"], // selection per layer
+    zoom: 16,
+    images: new Map(),    // content path -> HTMLImageElement
+    hover: -1,
+    drag: null,
+};
+
+// ---- CSV -----------------------------------------------------------------
+
+// parseCSV returns rows of fields plus the line ending and whether the text
+// ends with one, so serializeCSV can reproduce an untouched file byte for byte.
+function parseCSV(text) {
+    const rows = [];
+    let row = [], field = "", q = false, eol = null;
+    for (let i = 0; i < text.length; i++) {
+        const ch = text[i];
+        if (q) {
+            if (ch === '"') {
+                if (text[i + 1] === '"') { field += '"'; i++; } else q = false;
+            } else field += ch;
+        } else if (ch === '"') q = true;
+        else if (ch === ",") { row.push(field); field = ""; }
+        else if (ch === "\r" || ch === "\n") {
+            if (eol === null) eol = (ch === "\r" && text[i + 1] === "\n") ? "\r\n" : ch;
+            if (ch === "\r" && text[i + 1] === "\n") i++;
+            row.push(field); rows.push(row); row = []; field = "";
+        } else field += ch;
+    }
+    if (field !== "" || row.length) { row.push(field); rows.push(row); }
+    eol = eol || "\r\n";
+    return { rows, eol, trailing: text.endsWith(eol) };
+}
+
+function serializeCSV({ rows, eol, trailing }) {
+    const enc = f => /[",\r\n]/.test(f) ? '"' + f.replace(/"/g, '""') + '"' : f;
+    return rows.map(r => r.map(enc).join(",")).join(eol) + (trailing ? eol : "");
+}
+
+// ---- level model -----------------------------------------------------------
+
+function buildLevel(spec) {
+    const files = state.data.files;
+    const tiles = parseCSV(files[spec.tiles].text);
+    let cols = tiles.rows[0].length;
+    const firstEmpty = tiles.rows[0].findIndex(v => v.trim() === "");
+    if (firstEmpty >= 0) cols = firstEmpty; // same rule as game.loadMapCSV
+    const rows = tiles.rows.length;
+    const cells = new Array(cols * rows);
+    for (let r = 0; r < rows; r++)
+        for (let c = 0; c < cols; c++) {
+            const parts = (tiles.rows[r][c] || "").trim().split(/\s+/);
+            cells[r * cols + c] = parts.length === 3 ? parts : null; // null = malformed
+        }
+    let music = null, zones = null;
+    if (spec.music) {
+        music = parseCSV(files[spec.music].text);
+        zones = new Array(cols * rows).fill("");
+        for (let r = 0; r < rows && r < music.rows.length; r++)
+            for (let c = 0; c < cols; c++) zones[r * cols + c] = (music.rows[r][c] || "").trim();
+    }
+    return { spec, cols, rows, tiles, cells, music, zones,
+             dirty: new Set(), undo: [], redo: [] };
+}
+
+function getVal(L, i, layer) {
+    if (layer === 3) return L.zones ? L.zones[i] : "";
+    return L.cells[i] ? L.cells[i][layer] : null;
+}
+
+function setVal(L, i, layer, v) {
+    const r = Math.floor(i / L.cols), c = i % L.cols;
+    if (layer === 3) {
+        L.zones[i] = v;
+        L.music.rows[r][c] = v;
+        L.dirty.add(L.spec.music);
+    } else {
+        L.cells[i][layer] = v;
+        L.tiles.rows[r][c] = L.cells[i].join("\n");
+        L.dirty.add(L.spec.tiles);
+    }
+}
+
+// apply records one undoable operation: a list of [index, old, new].
+function apply(changes, layer) {
+    const L = state.cur;
+    const real = changes.filter(([, o, n]) => o !== n);
+    if (!real.length) return;
+    for (const [i, , n] of real) setVal(L, i, layer, n);
+    L.undo.push({ layer, changes: real });
+    L.redo.length = 0;
+    for (const [i] of real) drawCell(i);
+    updateChrome();
+}
+
+function undoRedo(from, to, useNew) {
+    const L = state.cur, op = from.pop();
+    if (!op) return;
+    for (const [i, o, n] of op.changes) setVal(L, i, op.layer, useNew ? n : o);
+    to.push(op);
+    for (const [i] of op.changes) drawCell(i);
+    updateChrome();
+}
+
+// ---- drawing ---------------------------------------------------------------
+
+const canvas = document.getElementById("map");
+const ctx = canvas.getContext("2d");
+
+function def(id) { return state.defs.get(id) || UNKNOWN_DEF; }
+
+function image(path) {
+    if (!path) return null;
+    let img = state.images.get(path);
+    if (!img) {
+        img = new Image();
+        img.onload = scheduleRedraw;
+        img.src = CONTENT + path;
+        state.images.set(path, img);
+    }
+    return img.complete && img.naturalWidth ? img : null;
+}
+
+function hashColor(s, sat = 45, light = 40) {
+    let h = 0;
+    for (const ch of s) h = (h * 31 + ch.charCodeAt(0)) >>> 0;
+    return `hsl(${h % 360} ${sat}% ${light}%)`;
+}
+
+function fillTex(x, y, z, path, id) {
+    const img = image(path);
+    if (img) ctx.drawImage(img, x, y, z, z);
+    else { ctx.fillStyle = hashColor(id); ctx.fillRect(x, y, z, z); }
+}
+
+function drawCell(i) {
+    const L = state.cur, z = state.zoom;
+    const c = i % L.cols, r = Math.floor(i / L.cols), x = c * z, y = r * z;
+    ctx.clearRect(x, y, z, z);
+    const cell = L.cells[i];
+    if (!cell) { // malformed cell: the loader rejects the whole file
+        ctx.fillStyle = "#f00"; ctx.fillRect(x, y, z, z);
+        return;
+    }
+    const [cid, wid, fid] = cell;
+    const wd = def(wid);
+    // base: ceiling when editing the ceiling layer, floor otherwise
+    if (state.layer === 0) fillTex(x, y, z, def(cid).flat_tex, cid);
+    else if (wd.floor && !wd.wall && wd.flat_tex) fillTex(x, y, z, wd.flat_tex, wid); // rug, pond...
+    else fillTex(x, y, z, def(fid).flat_tex, fid);
+    if (wd.wall) {
+        const img = image(wd.wall_tex);
+        if (img) ctx.drawImage(img, x, y, z, z);
+        else if (!wd.transparency) { ctx.fillStyle = hashColor(wid, 30, 55); ctx.fillRect(x, y, z, z); }
+        else { ctx.strokeStyle = hashColor(wid, 70, 60); ctx.lineWidth = 2; ctx.strokeRect(x + 2, y + 2, z - 4, z - 4); }
+    }
+    if (document.getElementById("showBlocked").checked && !(wd.walk_through && def(fid).walk_through)) {
+        ctx.fillStyle = "rgba(0,0,0,.55)"; ctx.fillRect(x, y, z, z);
+    }
+    if (state.layer === 3 && L.zones) {
+        const zid = L.zones[i];
+        ctx.fillStyle = zid ? hashColor(zid, 80, 50).replace(")", " / .45)") : "rgba(255,0,0,.4)";
+        ctx.fillRect(x, y, z, z);
+    }
+    // markers
+    const mark = (txt, col) => {
+        if (z < 10) { ctx.fillStyle = col; ctx.fillRect(x + z / 4, y + z / 4, z / 2, z / 2); return; }
+        ctx.font = `bold ${Math.floor(z * .6)}px monospace`; ctx.textAlign = "center"; ctx.textBaseline = "middle";
+        ctx.fillStyle = "#000"; ctx.fillText(txt, x + z / 2 + 1, y + z / 2 + 1);
+        ctx.fillStyle = col; ctx.fillText(txt, x + z / 2, y + z / 2);
+    };
+    if (wid === "0001") mark("S", "#7fff7f");
+    else if (wd.portal) mark("P", "#7fdfff");
+    else if (wd.door) mark("D", "#ffb35c");
+    if ([cid, wid, fid].some(id => !state.defs.has(id))) {
+        ctx.strokeStyle = "#ff3030"; ctx.lineWidth = 2;
+        ctx.beginPath(); ctx.moveTo(x + 2, y + 2); ctx.lineTo(x + z - 2, y + z - 2);
+        ctx.moveTo(x + z - 2, y + 2); ctx.lineTo(x + 2, y + z - 2); ctx.stroke();
+    }
+    if (document.getElementById("showGrid").checked && z >= 10) {
+        ctx.strokeStyle = "rgba(255,255,255,.07)"; ctx.lineWidth = 1;
+        ctx.strokeRect(x + .5, y + .5, z - 1, z - 1);
+    }
+}
+
+function drawOverlay() {
+    const z = state.zoom, d = state.drag;
+    if (d && d.tool === "rect" && d.end >= 0) {
+        const L = state.cur, [c0, r0, c1, r1] = rectOf(L, d.start, d.end);
+        ctx.strokeStyle = "#ffe9a0"; ctx.lineWidth = 2; ctx.setLineDash([4, 3]);
+        ctx.strokeRect(c0 * z + 1, r0 * z + 1, (c1 - c0 + 1) * z - 2, (r1 - r0 + 1) * z - 2);
+        ctx.setLineDash([]);
+    }
+    if (state.hover >= 0) {
+        const L = state.cur, c = state.hover % L.cols, r = Math.floor(state.hover / L.cols);
+        ctx.strokeStyle = "#fff"; ctx.lineWidth = 1; ctx.strokeRect(c * z + .5, r * z + .5, z - 1, z - 1);
+    }
+}
+
+let redrawPending = false;
+function scheduleRedraw() {
+    if (redrawPending) return;
+    redrawPending = true;
+    requestAnimationFrame(() => { redrawPending = false; redraw(); });
+}
+
+function redraw() {
+    const L = state.cur;
+    if (!L) return;
+    const z = state.zoom;
+    if (canvas.width !== L.cols * z || canvas.height !== L.rows * z) {
+        canvas.width = L.cols * z; canvas.height = L.rows * z;
+    }
+    ctx.imageSmoothingEnabled = false;
+    for (let i = 0; i < L.cols * L.rows; i++) drawCell(i);
+    drawOverlay();
+}
+
+// ---- tools -----------------------------------------------------------------
+
+function cellAt(ev) {
+    const L = state.cur, z = state.zoom;
+    const c = Math.floor(ev.offsetX / z), r = Math.floor(ev.offsetY / z);
+    if (c < 0 || r < 0 || c >= L.cols || r >= L.rows) return -1;
+    return r * L.cols + c;
+}
+
+function rectOf(L, a, b) {
+    const ca = a % L.cols, ra = Math.floor(a / L.cols), cb = b % L.cols, rb = Math.floor(b / L.cols);
+    return [Math.min(ca, cb), Math.min(ra, rb), Math.max(ca, cb), Math.max(ra, rb)];
+}
+
+function editable(i) {
+    const L = state.cur;
+    if (state.layer === 3 && !L.zones) return false;
+    return state.layer === 3 || L.cells[i] !== null;
+}
+
+function pick(i) {
+    const v = getVal(state.cur, i, state.layer);
+    if (v === null || v === "") return;
+    state.sel[state.layer] = v;
+    renderPalette(true);
+}
+
+function floodFill(start) {
+    const L = state.cur, layer = state.layer, from = getVal(L, start, layer), to = state.sel[layer];
+    if (from === null || from === to) return;
+    const seen = new Uint8Array(L.cols * L.rows), stack = [start], changes = [];
+    seen[start] = 1;
+    while (stack.length) {
+        const i = stack.pop();
+        changes.push([i, from, to]);
+        const c = i % L.cols, r = Math.floor(i / L.cols);
+        for (const [dc, dr] of [[1, 0], [-1, 0], [0, 1], [0, -1]]) {
+            const nc = c + dc, nr = r + dr, n = nr * L.cols + nc;
+            if (nc < 0 || nr < 0 || nc >= L.cols || nr >= L.rows || seen[n]) continue;
+            seen[n] = 1;
+            if (getVal(L, n, layer) === from) stack.push(n);
+        }
+    }
+    apply(changes, layer);
+}
+
+canvas.addEventListener("contextmenu", ev => ev.preventDefault());
+canvas.addEventListener("mousedown", ev => {
+    const i = cellAt(ev);
+    if (i < 0) return;
+    if (ev.button === 2 || ev.altKey || state.tool === "pick") { pick(i); return; }
+    if (ev.button !== 0 || !editable(i)) return;
+    if (state.tool === "fill") { floodFill(i); return; }
+    state.drag = { tool: state.tool, start: i, end: i, changes: new Map() };
+    if (state.tool === "brush") brushAt(i);
+    else scheduleRedraw();
+});
+canvas.addEventListener("mousemove", ev => {
+    const i = cellAt(ev);
+    if (i !== state.hover) {
+        const prev = state.hover;
+        state.hover = i;
+        if (prev >= 0) drawCell(prev);
+        showInfo(i);
+    }
+    const d = state.drag;
+    if (d && i >= 0) {
+        if (d.tool === "brush") brushAt(i);
+        else if (d.end !== i) { d.end = i; scheduleRedraw(); return; }
+    }
+    drawOverlay();
+});
+canvas.addEventListener("mouseleave", () => {
+    const prev = state.hover;
+    state.hover = -1;
+    if (prev >= 0) drawCell(prev);
+});
+window.addEventListener("mouseup", () => {
+    const d = state.drag;
+    if (!d) return;
+    state.drag = null;
+    const L = state.cur, layer = state.layer, v = state.sel[layer];
+    if (d.tool === "brush") {
+        // the stroke was painted live; record it as one undo step
+        const changes = [...d.changes].map(([i, o]) => [i, o, v]).filter(([, o, n]) => o !== n);
+        if (changes.length) { L.undo.push({ layer, changes }); L.redo.length = 0; }
+        updateChrome();
+    } else if (d.tool === "rect") {
+        const [c0, r0, c1, r1] = rectOf(L, d.start, d.end), changes = [];
+        for (let r = r0; r <= r1; r++)
+            for (let c = c0; c <= c1; c++) {
+                const i = r * L.cols + c;
+                if (editable(i)) changes.push([i, getVal(L, i, layer), v]);
+            }
+        apply(changes, layer);
+        scheduleRedraw();
+    }
+});
+
+function brushAt(i) {
+    const d = state.drag, L = state.cur, layer = state.layer;
+    if (!editable(i)) return;
+    if (!d.changes.has(i)) d.changes.set(i, getVal(L, i, layer));
+    if (getVal(L, i, layer) !== state.sel[layer]) {
+        setVal(L, i, layer, state.sel[layer]);
+        drawCell(i);
+        updateChrome();
+    }
+}
+
+// ---- side panel ------------------------------------------------------------
+
+function describe(id) {
+    if (!id) return "(none)";
+    const d = state.defs.get(id);
+    return d ? `${id} ${d.name}` : `${id} UNKNOWN (invisible, walkable)`;
+}
+
+function showInfo(i) {
+    const el = document.getElementById("info"), L = state.cur;
+    if (i < 0) { el.textContent = "hover the map"; return; }
+    const c = i % L.cols, r = Math.floor(i / L.cols), cell = L.cells[i];
+    if (!cell) { el.textContent = `col ${c}  row ${r}\nMALFORMED: needs 3 layer ids\n${JSON.stringify(L.tiles.rows[r][c])}`; return; }
+    const [cid, wid, fid] = cell, wd = def(wid), fd = def(fid);
+    const flags = [];
+    if (wd.wall) flags.push(wd.transparency ? "see-through pane" : "solid wall");
+    if (wd.door) flags.push("door");
+    if (wd.picture) flags.push("picture");
+    if (wd.portal) flags.push("portal → " + wd.portal);
+    el.textContent =
+        `col ${c}  row ${r}   (scripts: [${c}, ${r}])\n` +
+        `ceiling ${describe(cid)}\nwall    ${describe(wid)}\nfloor   ${describe(fid)}\n` +
+        (L.zones ? `music   ${L.zones[i] || "(empty)"}\n` : "") +
+        `walkable: ${wd.walk_through && fd.walk_through ? "yes" : "no"}` +
+        (flags.length ? `\n${flags.join(", ")}` : "");
+}
+
+function renderPalette(scrollToSel) {
+    const pal = document.getElementById("palette"), q = document.getElementById("search").value.trim().toLowerCase();
+    const sel = state.sel[state.layer];
+    pal.innerHTML = "";
+    document.getElementById("selected").textContent = "— " + (state.layer === 3 ? sel : describe(sel));
+    let lastCat = null, selEl = null;
+    const add = (id, label, flags, swatch) => {
+        const el = document.createElement("div");
+        el.className = "pal" + (id === sel ? " sel" : "");
+        const sw = document.createElement("div");
+        sw.className = "sw";
+        if (swatch.img) sw.style.backgroundImage = `url("${CONTENT + swatch.img}")`;
+        else { sw.style.background = swatch.color; sw.textContent = id.slice(-2); }
+        const meta = document.createElement("div");
+        meta.className = "meta";
+        const title = document.createElement("div"), sub = document.createElement("div");
+        title.textContent = `${id} ${label}`;
+        sub.className = "flags";
+        sub.textContent = flags;
+        meta.append(title, sub);
+        el.append(sw, meta);
+        el.onclick = () => { state.sel[state.layer] = id; renderPalette(); };
+        if (id === sel) selEl = el;
+        pal.append(el);
+    };
+    if (state.layer === 3) {
+        if (!state.cur.zones) { pal.innerHTML = `<div class="muted">this level has no music grid (no ${state.cur.spec.tiles.replace("TILES", "MUSIC")})</div>`; return; }
+        for (const z of state.data.zones) {
+            if (q && !`${z.id} ${z.file}`.toLowerCase().includes(q)) continue;
+            add(z.id, z.file || "(silence)", "", { color: hashColor(z.id, 80, 50) });
+        }
+        return selEl && scrollToSel && selEl.scrollIntoView({ block: "nearest" });
+    }
+    for (const d of state.data.defs) {
+        if (q && !`${d.id} ${d.name}`.toLowerCase().includes(q)) continue;
+        const cat = d.id.slice(0, 2);
+        if (cat !== lastCat) {
+            lastCat = cat;
+            const h = document.createElement("div");
+            h.className = "cat"; h.textContent = cat + "xx";
+            pal.append(h);
+        }
+        const flags = [d.wall && (d.transparency ? "pane" : "wall"), d.floor && "flat", d.walk_through ? "walk" : "block",
+                       d.door && "door", d.picture && "picture", d.portal && "portal→" + d.portal,
+                       !(d.wall_tex || d.flat_tex) && "no texture"].filter(Boolean).join(" · ");
+        const img = state.layer === 1 && d.wall ? (d.wall_tex || d.flat_tex) : (d.flat_tex || d.wall_tex);
+        add(d.id, d.name, flags, { img, color: hashColor(d.id) });
+    }
+    if (selEl && scrollToSel) selEl.scrollIntoView({ block: "nearest" });
+}
+
+function renderButtons() {
+    const mk = (wrap, items, isOn, onClick) => {
+        wrap.innerHTML = "";
+        items.forEach((it, k) => {
+            const b = document.createElement("button");
+            b.textContent = it.label;
+            b.title = it.title || "";
+            b.className = isOn(it, k) ? "on" : "";
+            b.onclick = () => onClick(it, k);
+            wrap.append(b);
+        });
+    };
+    mk(document.getElementById("layers"), LAYERS.map((l, k) => ({ label: `${k + 1} ${l}` })),
+       (_, k) => k === state.layer, (_, k) => setLayer(k));
+    mk(document.getElementById("tools"), TOOLS.map(([t, key]) => ({ label: `${t} (${key})`, t })),
+       it => it.t === state.tool, it => { state.tool = it.t; renderButtons(); });
+}
+
+function setLayer(k) {
+    state.layer = k;
+    renderButtons();
+    renderPalette(true);
+    scheduleRedraw();
+}
+
+function dirtyFiles() {
+    const out = new Set();
+    for (const L of state.levels) for (const f of L.dirty) out.add(f);
+    return [...out];
+}
+
+function updateChrome() {
+    const L = state.cur, dirty = dirtyFiles();
+    document.getElementById("dirty").textContent = dirty.length ? "unsaved: " + dirty.join(", ") : "no unsaved changes";
+    document.getElementById("save").disabled = !dirty.length;
+    document.getElementById("undo").disabled = !L.undo.length;
+    document.getElementById("redo").disabled = !L.redo.length;
+    let spawns = 0, unknown = 0, bad = 0;
+    for (const cell of L.cells) {
+        if (!cell) { bad++; continue; }
+        if (cell[1] === "0001") spawns++;
+        if (cell.some(id => !state.defs.has(id))) unknown++;
+    }
+    const notes = [`${L.cols}×${L.rows}`, `spawn: ${spawns || "none (nearest walkable cell to 0,0)"}`];
+    if (spawns > 1) notes.push("only the first spawn counts");
+    if (unknown) notes.push(`${unknown} cell(s) with unknown ids`);
+    if (bad) notes.push(`${bad} malformed cell(s): save will be rejected`);
+    document.getElementById("dims").textContent = notes.join(" · ");
+}
+
+function toast(msg, ok) {
+    const t = document.getElementById("toast");
+    t.textContent = msg; t.className = ok ? "ok" : "err"; t.style.display = "block";
+    clearTimeout(toast._t);
+    toast._t = setTimeout(() => { t.style.display = "none"; }, ok ? 4000 : 10000);
+}
+
+async function api(path, opts) {
+    const res = await fetch(API + path, opts);
+    let body = {};
+    try { body = await res.json(); } catch (e) {}
+    if (!res.ok) throw new Error(body.error || `HTTP ${res.status}`);
+    return body;
+}
+
+// ---- save ------------------------------------------------------------------
+
+async function save() {
+    const dirty = dirtyFiles();
+    if (!dirty.length) return;
+    const files = {}, base = {};
+    for (const L of state.levels) {
+        if (L.dirty.has(L.spec.tiles)) files[L.spec.tiles] = serializeCSV(L.tiles);
+        if (L.spec.music && L.dirty.has(L.spec.music)) files[L.spec.music] = serializeCSV(L.music);
+    }
+    for (const f of dirty) base[f] = state.data.files[f].hash;
+    const btn = document.getElementById("save");
+    btn.disabled = true; btn.textContent = "saving…";
+    try {
+        const res = await api("/save", {
+            method: "POST", headers: { "Content-Type": "application/json" },
+            body: JSON.stringify({ files, base }),
+        });
+        for (const [f, h] of Object.entries(res.hashes || {})) {
+            state.data.files[f].hash = h;
+            state.data.files[f].text = files[f];
+        }
+        for (const L of state.levels) for (const f of Object.keys(files)) L.dirty.delete(f);
+        toast((res.message || "saved") + (res.revision ? ` (${res.revision.slice(0, 12)})` : "") +
+              (res.warning ? "\n" + res.warning : ""), !res.warning);
+    } catch (e) {
+        toast(e.message, false);
+    } finally {
+        btn.textContent = "Save & reload";
+        updateChrome();
+    }
+}
+
+// ---- init ------------------------------------------------------------------
+
+function selectLevel(k) {
+    state.cur = state.levels[k];
+    if (state.layer === 3 && !state.cur.zones) state.layer = 1;
+    state.hover = -1;
+    renderButtons();
+    renderPalette(true);
+    updateChrome();
+    redraw();
+}
+
+function setZoom(z) {
+    const stage = document.getElementById("stage");
+    const cx = (stage.scrollLeft + stage.clientWidth / 2) / state.zoom;
+    const cy = (stage.scrollTop + stage.clientHeight / 2) / state.zoom;
+    state.zoom = Math.max(4, Math.min(64, z));
+    redraw();
+    stage.scrollLeft = cx * state.zoom - stage.clientWidth / 2;
+    stage.scrollTop = cy * state.zoom - stage.clientHeight / 2;
+}
+
+document.getElementById("zoomIn").onclick = () => setZoom(state.zoom * 1.5);
+document.getElementById("zoomOut").onclick = () => setZoom(state.zoom / 1.5);
+document.getElementById("undo").onclick = () => undoRedo(state.cur.undo, state.cur.redo, false);
+document.getElementById("redo").onclick = () => undoRedo(state.cur.redo, state.cur.undo, true);
+document.getElementById("save").onclick = save;
+document.getElementById("search").oninput = () => renderPalette();
+document.getElementById("showBlocked").onchange = scheduleRedraw;
+document.getElementById("showGrid").onchange = scheduleRedraw;
+document.getElementById("level").onchange = ev => selectLevel(+ev.target.value);
+
+window.addEventListener("keydown", ev => {
+    if (ev.target.tagName === "INPUT" || ev.target.tagName === "SELECT") return;
+    const k = ev.key.toLowerCase();
+    if ((ev.ctrlKey || ev.metaKey) && k === "s") { ev.preventDefault(); save(); return; }
+    if ((ev.ctrlKey || ev.metaKey) && (k === "y" || (k === "z" && ev.shiftKey))) { ev.preventDefault(); document.getElementById("redo").click(); return; }
+    if ((ev.ctrlKey || ev.metaKey) && k === "z") { ev.preventDefault(); document.getElementById("undo").click(); return; }
+    if (ev.ctrlKey || ev.metaKey || ev.altKey) return;
+    if (k >= "1" && k <= "4") setLayer(+k - 1);
+    const tool = TOOLS.find(([, key]) => key.toLowerCase() === k);
+    if (tool) { state.tool = tool[0]; renderButtons(); }
+    if (k === "+" || k === "=") setZoom(state.zoom * 1.5);
+    if (k === "-") setZoom(state.zoom / 1.5);
+});
+window.addEventListener("beforeunload", ev => { if (dirtyFiles().length) { ev.preventDefault(); ev.returnValue = ""; } });
+
+(async () => {
+    try {
+        state.data = await api("/data");
+    } catch (e) { toast("loading: " + e.message, false); return; }
+    for (const d of state.data.defs) state.defs.set(d.id, d);
+    for (const z of state.data.zones || []) state.zones.set(z.id, z);
+    state.levels = state.data.levels.map(buildLevel);
+    const sel = document.getElementById("level");
+    state.data.levels.forEach((l, k) => sel.add(new Option(l.tiles + (l.music ? " + " + l.music : ""), k)));
+    if (state.data.sheets && state.data.sheets.length) {
+        document.getElementById("warnings").innerHTML =
+            `<span class="warn">Google Sheets sources are set for ${state.data.sheets.join(", ")}: a sheet sync overwrites editor saves</span>`;
+    }
+    selectLevel(0);
+})();
+</script>
+</body>
+</html>
